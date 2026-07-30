@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>AR Math Equation Builder — มือวิเศษเรียงสมการ</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Kanit', sans-serif;
+            overflow: hidden;
+            background-color: #0f172a;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* Prevent image flipping on canvas, only on video */
+        #webcam-video {
+            transform: scaleX(-1);
+            object-fit: cover;
+        }
+
+        .glass-panel {
+            background: rgba(15, 23, 42, 0.6);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+        }
+        
+        .glass-panel-light {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            box-shadow: 0 4px 16px 0 rgba(0, 0, 0, 0.2);
+        }
+
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            10%, 30%, 50%, 70%, 90% { transform: translateX(-10px); }
+            20%, 40%, 60%, 80% { transform: translateX(10px); }
+        }
+        .shake-anim { animation: shake 0.5s cubic-bezier(.36,.07,.19,.97) both; }
+        
+        .fade-in { animation: fadeIn 0.4s ease-out forwards; }
+        @keyframes fadeIn { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+
+        /* Custom Scrollbar for Leaderboard */
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: rgba(255, 255, 255, 0.05); border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.2); border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.4); }
+    </style>
+</head>
+<body class="text-white w-screen h-screen relative">
+
+    <!-- Video background -->
+    <video id="webcam-video" class="absolute inset-0 w-full h-full z-0" autoplay muted playsinline></video>
+    
+    <!-- Game Canvas -->
+    <canvas id="game-canvas" class="absolute inset-0 w-full h-full z-10 touch-none"></canvas>
+
+    <!-- UI Overlay Layer -->
+    <div id="ui-layer" class="absolute inset-0 z-20 pointer-events-none flex flex-col justify-between p-4">
+        
+        <!-- HUD (Playing Screen) -->
+        <div id="hud-top" class="hidden flex justify-between items-start w-full">
+            <div class="glass-panel px-5 py-3 rounded-2xl flex flex-col pointer-events-auto">
+                <span class="text-xs text-blue-300 uppercase tracking-wide">ผู้เล่น: <span id="hud-player-name" class="font-bold text-white"></span></span>
+                <div class="flex items-end gap-2 mt-1">
+                    <span class="text-sm text-gray-400">คะแนน</span>
+                    <span id="hud-score" class="text-3xl font-bold text-yellow-400 leading-none">0</span>
+                </div>
+            </div>
+            
+            <div class="flex flex-col items-center pointer-events-auto max-w-md w-full px-4">
+                 <div class="glass-panel-light px-6 py-3 rounded-full border-b-4 border-blue-500/50 shadow-lg text-center w-full">
+                     <h2 id="hud-prompt" class="text-xl md:text-2xl font-bold text-white drop-shadow-md">โจทย์</h2>
+                 </div>
+                 <div class="w-full bg-gray-700/50 rounded-full h-2 mt-3 overflow-hidden">
+                     <div id="hud-progress" class="bg-gradient-to-r from-blue-400 to-green-400 h-2 rounded-full transition-all duration-300" style="width: 10%"></div>
+                 </div>
+            </div>
+
+            <div class="glass-panel px-4 py-3 rounded-2xl flex items-center space-x-4 pointer-events-auto">
+                <div class="text-right">
+                    <span class="text-sm text-blue-200">ข้อที่</span>
+                    <div class="text-2xl font-bold text-white"><span id="hud-level">1</span><span class="text-sm text-gray-400">/10</span></div>
+                </div>
+                <div class="flex flex-col gap-2">
+                    <button id="btn-audio" class="w-10 h-10 rounded-full bg-white/10 border border-white/20 hover:bg-white/30 flex items-center justify-center transition" onclick="toggleAudio()">🔊</button>
+                    <button id="btn-hint" class="w-10 h-10 rounded-full bg-yellow-500/20 border border-yellow-500/50 hover:bg-yellow-500/40 flex items-center justify-center transition text-xl" onclick="useHint()" title="คำใบ้ (-20 คะแนน)">💡</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Loading Screen -->
+        <div id="screen-loading" class="absolute inset-0 flex items-center justify-center pointer-events-none bg-slate-900/95 z-50">
+            <div class="text-center">
+                <div class="animate-spin text-6xl mb-6">⚙️</div>
+                <h2 class="text-3xl font-bold text-blue-300 mb-2">กำลังโหลดระบบ...</h2>
+                <p class="text-gray-400" id="loading-status">เตรียมพร้อมใช้งาน MediaPipe AI</p>
+            </div>
+        </div>
+
+        <!-- Start Screen -->
+        <div id="screen-start" class="hidden absolute inset-0 flex items-center justify-center pointer-events-auto bg-slate-900/80 z-40 overflow-y-auto py-10">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 max-w-6xl w-full px-6">
+                <!-- Left: Title & Input -->
+                <div class="glass-panel p-8 md:p-12 rounded-3xl text-center flex flex-col justify-center border-t-4 border-blue-500">
+                    <div class="text-6xl mb-4">✨🖐️🔢</div>
+                    <h1 class="text-4xl md:text-5xl font-bold mb-4 bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-400">
+                        AR Math Equation
+                    </h1>
+                    <h2 class="text-2xl text-blue-200 mb-8 font-semibold">มือวิเศษเรียงสมการ</h2>
+                    
+                    <div class="mb-8">
+                        <label for="player-name-input" class="block text-sm text-gray-300 mb-2">ชื่อผู้เล่น (2-30 ตัวอักษร)</label>
+                        <input type="text" id="player-name-input" class="w-full max-w-xs mx-auto px-4 py-3 rounded-xl bg-slate-800/80 border border-blue-500/50 text-white text-center text-xl focus:outline-none focus:ring-2 focus:ring-blue-400" placeholder="กรอกชื่อของคุณ" maxlength="30">
+                    </div>
+
+                    <div class="flex flex-col gap-4 max-w-xs mx-auto w-full">
+                        <button onclick="requestCameraAccess()" class="px-6 py-4 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl text-xl font-bold shadow-lg shadow-blue-500/30 hover:scale-[1.02] active:scale-95 transition transform">
+                            📸 เข้าสู่เกม (ใช้กล้อง)
+                        </button>
+                        <button onclick="startFallbackMode()" class="px-6 py-3 bg-slate-700/80 border border-slate-500/50 rounded-2xl text-lg hover:bg-slate-600/80 transition">
+                            🖱️ เล่นด้วยเมาส์ / นิ้วสัมผัส
+                        </button>
+                    </div>
+                    <p class="mt-4 text-xs text-gray-400">*การใช้กล้องจำเป็นต้องเข้าผ่าน HTTPS หรือ Localhost</p>
+                </div>
+
+                <!-- Right: Leaderboard -->
+                <div class="glass-panel p-6 rounded-3xl flex flex-col h-[500px]">
+                    <h3 class="text-2xl font-bold text-yellow-400 mb-4 flex items-center justify-center gap-2">🏆 ตารางอันดับสูงสุด</h3>
+                    <div class="overflow-y-auto custom-scrollbar flex-grow pr-2">
+                        <table class="w-full text-left text-sm">
+                            <thead class="sticky top-0 bg-slate-800/90 text-blue-200 backdrop-blur-md">
+                                <tr>
+                                    <th class="p-3 rounded-tl-lg">อันดับ</th>
+                                    <th class="p-3">ชื่อ</th>
+                                    <th class="p-3 text-right">คะแนน</th>
+                                    <th class="p-3 text-center rounded-tr-lg">เวลา</th>
+                                </tr>
+                            </thead>
+                            <tbody id="leaderboard-body-start" class="divide-y divide-slate-700/50">
+                                <!-- JS Injected -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Instruction Screen -->
+        <div id="screen-instruction" class="hidden absolute inset-0 flex items-center justify-center pointer-events-auto bg-slate-900/85 z-40 fade-in">
+            <div class="text-center max-w-3xl p-8 md:p-12 glass-panel rounded-3xl border-t-4 border-green-500">
+                <h2 class="text-3xl font-bold mb-8 text-white">วิธีการเล่น</h2>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10 text-left">
+                    <div class="bg-white/5 p-6 rounded-2xl border border-white/10">
+                        <div class="text-5xl mb-4 text-center">🤏</div>
+                        <h3 class="font-bold text-xl text-blue-300 mb-2">1. หยิบ</h3>
+                        <p class="text-sm text-gray-300">จีบนิ้วชี้และนิ้วโป้งเข้าหากันเพื่อหยิบการ์ด (หรือคลิกเมาส์ค้าง)</p>
+                    </div>
+                    <div class="bg-white/5 p-6 rounded-2xl border border-white/10">
+                        <div class="text-5xl mb-4 text-center">🤚</div>
+                        <h3 class="font-bold text-xl text-blue-300 mb-2">2. ลาก</h3>
+                        <p class="text-sm text-gray-300">ค้างการจีบนิ้วไว้แล้วเลื่อนมือเพื่อลากการ์ดไปยังช่องว่าง</p>
+                    </div>
+                    <div class="bg-white/5 p-6 rounded-2xl border border-white/10">
+                        <div class="text-5xl mb-4 text-center">🖐️</div>
+                        <h3 class="font-bold text-xl text-blue-300 mb-2">3. ปล่อย</h3>
+                        <p class="text-sm text-gray-300">กางนิ้วออกเพื่อปล่อยการ์ดให้ลงช่อง หากเรียงครบให้กดตรวจคำตอบ</p>
+                    </div>
+                </div>
+                <button onclick="startGame()" class="px-12 py-4 bg-green-500 hover:bg-green-600 rounded-full text-2xl font-bold shadow-lg shadow-green-500/40 hover:scale-105 transition transform text-white">
+                    เริ่มเกม!
+                </button>
+            </div>
+        </div>
+
+        <!-- Complete Screen -->
+        <div id="screen-complete" class="hidden absolute inset-0 flex items-center justify-center pointer-events-auto bg-slate-900/95 z-50 overflow-y-auto py-10">
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 max-w-5xl w-full px-6 fade-in">
+                <!-- Results -->
+                <div class="glass-panel p-8 rounded-3xl text-center border-t-4 border-yellow-400 flex flex-col justify-center">
+                    <div class="text-7xl mb-2">🎓</div>
+                    <h1 class="text-4xl font-bold mb-1 text-yellow-400">Mission Complete!</h1>
+                    <p class="text-lg text-blue-200 mb-6">สรุปผลงานของคุณ: <span id="summary-name" class="font-bold text-white"></span></p>
+                    
+                    <div class="bg-slate-800/80 rounded-2xl p-6 mb-8 border border-slate-600/50">
+                        <div class="text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-yellow-300 to-orange-400 mb-4" id="summary-score">1000</div>
+                        <div class="grid grid-cols-2 gap-4 text-sm text-left">
+                            <div class="bg-black/20 p-3 rounded-lg"><span class="text-gray-400 block">ตอบถูก:</span> <span id="summary-correct" class="text-green-400 font-bold text-lg">10/10</span></div>
+                            <div class="bg-black/20 p-3 rounded-lg"><span class="text-gray-400 block">ตรวจผิด:</span> <span id="summary-wrong" class="text-red-400 font-bold text-lg">0</span> ครั้ง</div>
+                            <div class="bg-black/20 p-3 rounded-lg"><span class="text-gray-400 block">ความแม่นยำ:</span> <span id="summary-percent" class="text-blue-300 font-bold text-lg">100%</span></div>
+                            <div class="bg-black/20 p-3 rounded-lg"><span class="text-gray-400 block">เวลาที่ใช้:</span> <span id="summary-time" class="text-white font-bold text-lg">02:30</span></div>
+                        </div>
+                        <div class="mt-4 text-center">
+                            <span class="text-gray-400 text-sm">อันดับของคุณ:</span> 
+                            <span id="summary-rank" class="text-2xl font-bold text-yellow-400 ml-2">#1</span>
+                        </div>
+                    </div>
+                    
+                    <div class="flex justify-center gap-4">
+                        <button onclick="returnToMenu()" class="px-6 py-3 bg-slate-700 hover:bg-slate-600 rounded-xl font-bold transition">หน้าแรก</button>
+                        <button onclick="startGame()" class="px-6 py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-bold transition shadow-lg shadow-blue-500/30">เล่นอีกครั้ง</button>
+                    </div>
+                </div>
+
+                <!-- Leaderboard Final -->
+                <div class="glass-panel p-6 rounded-3xl flex flex-col h-[600px]">
+                    <h3 class="text-2xl font-bold text-white mb-4 text-center">🏆 Leaderboard</h3>
+                    <div class="overflow-y-auto custom-scrollbar flex-grow pr-2">
+                        <table class="w-full text-left text-sm">
+                            <thead class="sticky top-0 bg-slate-800/90 text-blue-200 backdrop-blur-md">
+                                <tr>
+                                    <th class="p-3">อันดับ</th>
+                                    <th class="p-3">ชื่อ</th>
+                                    <th class="p-3 text-right">คะแนน</th>
+                                    <th class="p-3 text-center">ถูก</th>
+                                </tr>
+                            </thead>
+                            <tbody id="leaderboard-body-end" class="divide-y divide-slate-700/50">
+                                <!-- JS Injected -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Toast Notification -->
+        <div id="toast-msg" class="absolute top-24 left-1/2 transform -translate-x-1/2 bg-slate-800/95 text-white px-8 py-4 rounded-full font-bold shadow-2xl opacity-0 transition-opacity duration-300 pointer-events-none border border-slate-600 flex items-center gap-3 z-50">
+            <span id="toast-icon">ℹ️</span>
+            <span id="toast-text">ข้อความ</span>
+        </div>
+    </div>
+
+    <script>
+        // 1. Config & State
+        const GAME_CONFIG = {
+            questionsPerGame: 10,
+            questionBankSize: 30, // Minimum constraint
+            scorePerQuestion: 100,
+            penaltyWrongSlot: 5,
+            penaltyWrongAnswer: 20,
+            penaltyHint: 20,
+            leaderboardLimit: 10,
+            leaderboardStorageLimit: 50,
+            storageKey: 'arMathEquationBuilderLeaderboard'
+        };
+
+        const GameState = {
+            LOADING: 0, START_SCREEN: 1, INSTRUCTION: 2, 
+            PLAYING: 3, CHECKING: 4, COMPLETE: 5
+        };
+
+        let currentState = GameState.LOADING;
+        let isFallbackMode = false;
+        let playerName = "";
+        
+        // Game Logic State
+        let selectedQuestions = [];
+        let currentQIndex = 0;
+        let currentQuestion = null;
+        let gameSession = {
+            score: 0,
+            correct: 0,
+            wrongAttempts: 0,
+            startTime: 0,
+            endTime: 0
+        };
+        let currentLevelScore = GAME_CONFIG.scorePerQuestion;
+
+        // Elements
+        const videoEl = document.getElementById('webcam-video');
+        const canvasEl = document.getElementById('game-canvas');
+        const ctx = canvasEl.getContext('2d');
+        const toastEl = document.getElementById('toast-msg');
+        
+        // Audio & Rendering State
+        let audioCtx, audioEnabled = true;
+        let animationFrameId = null;
+        let resizeTimeout;
+        let lastTime = 0;
+        let particles = [];
+        let canvasShakeTime = 0;
+
+        // Interactive Objects
+        let cards = [];
+        let slots = [];
+        let checkBtn = null;
+        let draggedCard = null;
+
+        // Input State (Hand / Mouse / Touch)
+        let cursor = { 
+            x: -100, y: -100, targetX: -100, targetY: -100, 
+            isPinching: false, isHovering: false, active: false, 
+            lastSeen: 0, handFound: false 
+        };
+        const PINCH_THRESH_DOWN = 0.045;
+        const PINCH_THRESH_UP = 0.065;
+        let handLandmarks = null;
+
+        // Data Structure: id, difficulty, prompt, cards (shuffled later), correctSequence, targetValue, explanation
+        const QUESTION_BANK = [
+            // --- Easy (12 Items) ---
+            { id: "e1", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 15", cards: ["8", "+", "7"], correctSequence: ["8", "+", "7"], targetValue: 15, explanation: "8 บวก 7 เท่ากับ 15" },
+            { id: "e2", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 15", cards: ["7", "+", "8"], correctSequence: ["7", "+", "8"], targetValue: 15, explanation: "7 บวก 8 เท่ากับ 15" }, // Commutative variant
+            { id: "e3", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 6", cards: ["15", "-", "9"], correctSequence: ["15", "-", "9"], targetValue: 6, explanation: "15 ลบด้วย 9 เหลือ 6" },
+            { id: "e4", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 12", cards: ["20", "-", "8"], correctSequence: ["20", "-", "8"], targetValue: 12, explanation: "20 ลบด้วย 8 เหลือ 12" },
+            { id: "e5", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 24", cards: ["6", "×", "4"], correctSequence: ["6", "×", "4"], targetValue: 24, explanation: "6 คูณ 4 เท่ากับ 24" },
+            { id: "e6", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 35", cards: ["5", "×", "7"], correctSequence: ["5", "×", "7"], targetValue: 35, explanation: "5 คูณ 7 เท่ากับ 35" },
+            { id: "e7", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 4", cards: ["20", "÷", "5"], correctSequence: ["20", "÷", "5"], targetValue: 4, explanation: "20 หารด้วย 5 เท่ากับ 4" },
+            { id: "e8", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 7", cards: ["42", "÷", "6"], correctSequence: ["42", "÷", "6"], targetValue: 7, explanation: "42 หารด้วย 6 เท่ากับ 7" },
+            { id: "e9", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 20", cards: ["11", "+", "9"], correctSequence: ["11", "+", "9"], targetValue: 20, explanation: "11 บวก 9 เท่ากับ 20" },
+            { id: "e10", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 8", cards: ["17", "-", "9"], correctSequence: ["17", "-", "9"], targetValue: 8, explanation: "17 ลบด้วย 9 เหลือ 8" },
+            { id: "e11", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 18", cards: ["9", "×", "2"], correctSequence: ["9", "×", "2"], targetValue: 18, explanation: "9 คูณ 2 เท่ากับ 18" },
+            { id: "e12", difficulty: "easy", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 5", cards: ["45", "÷", "9"], correctSequence: ["45", "÷", "9"], targetValue: 5, explanation: "45 หารด้วย 9 เท่ากับ 5" },
+            
+            // --- Medium (12 Items) ---
+            { id: "m1", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 45", cards: ["28", "+", "17"], correctSequence: ["28", "+", "17"], targetValue: 45, explanation: "28 บวก 17 เท่ากับ 45" },
+            { id: "m2", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 62", cards: ["35", "+", "27"], correctSequence: ["35", "+", "27"], targetValue: 62, explanation: "35 บวก 27 เท่ากับ 62" },
+            { id: "m3", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 26", cards: ["54", "-", "28"], correctSequence: ["54", "-", "28"], targetValue: 26, explanation: "54 ลบด้วย 28 เหลือ 26" },
+            { id: "m4", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 19", cards: ["61", "-", "42"], correctSequence: ["61", "-", "42"], targetValue: 19, explanation: "61 ลบด้วย 42 เหลือ 19" },
+            { id: "m5", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 48", cards: ["12", "×", "4"], correctSequence: ["12", "×", "4"], targetValue: 48, explanation: "12 คูณ 4 เท่ากับ 48" },
+            { id: "m6", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 90", cards: ["15", "×", "6"], correctSequence: ["15", "×", "6"], targetValue: 90, explanation: "15 คูณ 6 เท่ากับ 90" },
+            { id: "m7", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 12", cards: ["84", "÷", "7"], correctSequence: ["84", "÷", "7"], targetValue: 12, explanation: "84 หารด้วย 7 เท่ากับ 12" },
+            { id: "m8", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 14", cards: ["70", "÷", "5"], correctSequence: ["70", "÷", "5"], targetValue: 14, explanation: "70 หารด้วย 5 เท่ากับ 14" },
+            { id: "m9", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 81", cards: ["44", "+", "37"], correctSequence: ["44", "+", "37"], targetValue: 81, explanation: "44 บวก 37 เท่ากับ 81" },
+            { id: "m10", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 37", cards: ["82", "-", "45"], correctSequence: ["82", "-", "45"], targetValue: 37, explanation: "82 ลบด้วย 45 เหลือ 37" },
+            { id: "m11", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 72", cards: ["18", "×", "4"], correctSequence: ["18", "×", "4"], targetValue: 72, explanation: "18 คูณ 4 เท่ากับ 72" },
+            { id: "m12", difficulty: "medium", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 13", cards: ["91", "÷", "7"], correctSequence: ["91", "÷", "7"], targetValue: 13, explanation: "91 หารด้วย 7 เท่ากับ 13" },
+
+            // --- Hard (10 Items) - Longer sequences or larger numbers ---
+            // Let's stick to 3 cards for UI consistency as requested in example, but make numbers trickier.
+            { id: "h1", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 125", cards: ["25", "×", "5"], correctSequence: ["25", "×", "5"], targetValue: 125, explanation: "25 คูณ 5 เท่ากับ 125" },
+            { id: "h2", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 16", cards: ["144", "÷", "9"], correctSequence: ["144", "÷", "9"], targetValue: 16, explanation: "144 หารด้วย 9 เท่ากับ 16" },
+            { id: "h3", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 108", cards: ["12", "×", "9"], correctSequence: ["12", "×", "9"], targetValue: 108, explanation: "12 คูณ 9 เท่ากับ 108" },
+            { id: "h4", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 15", cards: ["135", "÷", "9"], correctSequence: ["135", "÷", "9"], targetValue: 15, explanation: "135 หารด้วย 9 เท่ากับ 15" },
+            { id: "h5", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 153", cards: ["86", "+", "67"], correctSequence: ["86", "+", "67"], targetValue: 153, explanation: "86 บวก 67 เท่ากับ 153" },
+            { id: "h6", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 49", cards: ["123", "-", "74"], correctSequence: ["123", "-", "74"], targetValue: 49, explanation: "123 ลบด้วย 74 เหลือ 49" },
+            { id: "h7", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 162", cards: ["18", "×", "9"], correctSequence: ["18", "×", "9"], targetValue: 162, explanation: "18 คูณ 9 เท่ากับ 162" },
+            { id: "h8", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 18", cards: ["162", "÷", "9"], correctSequence: ["162", "÷", "9"], targetValue: 18, explanation: "162 หารด้วย 9 เท่ากับ 18" },
+            { id: "h9", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 185", cards: ["98", "+", "87"], correctSequence: ["98", "+", "87"], targetValue: 185, explanation: "98 บวก 87 เท่ากับ 185" },
+            { id: "h10", difficulty: "hard", prompt: "จัดเรียงสมการให้มีคำตอบเท่ากับ 88", cards: ["175", "-", "87"], correctSequence: ["175", "-", "87"], targetValue: 88, explanation: "175 ลบด้วย 87 เหลือ 88" }
+        ];
+
+        function validateQuestionBank() {
+            const validBank = [];
+            const ids = new Set();
+            
+            for (const q of QUESTION_BANK) {
+                try {
+                    if(!q.id || !q.prompt || !q.cards || !q.correctSequence || q.targetValue === undefined) continue;
+                    if(ids.has(q.id)) continue;
+                    
+                    // Verify logic
+                    let eqStr = q.correctSequence.join(' ').replace(/×/g, '*').replace(/÷/g, '/');
+                    let result = new Function('return ' + eqStr)();
+                    
+                    if(Math.abs(result - q.targetValue) < 0.001) { // float safe
+                        validBank.push(q);
+                        ids.add(q.id);
+                    } else {
+                        console.warn(`Invalid question logic id: ${q.id}. Expected ${q.targetValue} got ${result}`);
+                    }
+                } catch(e) {
+                    console.warn(`Parse error on question id: ${q.id}`);
+                }
+            }
+            if(validBank.length < GAME_CONFIG.questionBankSize) {
+                console.error(`Warning: Only ${validBank.length} valid questions. Game requires 30+. Using available.`);
+            }
+            return validBank;
+        }
+
+        // Fisher-Yates Shuffle
+        function shuffle(array) {
+            let currentIndex = array.length, randomIndex;
+            while (currentIndex !== 0) {
+                randomIndex = Math.floor(Math.random() * currentIndex);
+                currentIndex--;
+                [array[currentIndex], array[randomIndex]] = [array[randomIndex], array[currentIndex]];
+            }
+            return array;
+        }
+
+        function selectQuestions(validBank) {
+            const copyBank = JSON.parse(JSON.stringify(validBank));
+            const easy = shuffle(copyBank.filter(q => q.difficulty === 'easy'));
+            const medium = shuffle(copyBank.filter(q => q.difficulty === 'medium'));
+            const hard = shuffle(copyBank.filter(q => q.difficulty === 'hard'));
+            
+            let selected = [];
+            // Target distribution: 4/4/2
+            selected = selected.concat(easy.splice(0, Math.min(4, easy.length)));
+            selected = selected.concat(medium.splice(0, Math.min(4, medium.length)));
+            selected = selected.concat(hard.splice(0, Math.min(2, hard.length)));
+            
+            // Fill missing slots if distribution is off
+            const remaining = shuffle([...easy, ...medium, ...hard]);
+            while(selected.length < GAME_CONFIG.questionsPerGame && remaining.length > 0) {
+                selected.push(remaining.pop());
+            }
+            
+            return shuffle(selected); // Final shuffle so difficulty isn't ordered
+        }
+
+        function getLeaderboard() {
+            try {
+                const data = localStorage.getItem(GAME_CONFIG.storageKey);
+                return data ? JSON.parse(data) : [];
+            } catch (e) {
+                console.error("Local storage read error", e);
+                return [];
+            }
+        }
+
+        function saveToLeaderboard(sessionData) {
+            let board = getLeaderboard();
+            const existingIdx = board.findIndex(entry => entry.name === sessionData.name);
+            
+            if (existingIdx >= 0) {
+                // Keep the better score (Higher score, or same score with better stats)
+                let old = board[existingIdx];
+                let replace = false;
+                if(sessionData.score > old.score) replace = true;
+                else if (sessionData.score === old.score) {
+                    if (sessionData.correct > old.correct) replace = true;
+                    else if (sessionData.correct === old.correct && sessionData.wrongAttempts < old.wrongAttempts) replace = true;
+                    else if (sessionData.correct === old.correct && sessionData.wrongAttempts === old.wrongAttempts && sessionData.completionTimeMs < old.completionTimeMs) replace = true;
+                }
+                
+                if (replace) board[existingIdx] = sessionData;
+            } else {
+                board.push(sessionData);
+            }
+
+            // Sort exactly as requested
+            board.sort((a, b) => {
+                if(b.score !== a.score) return b.score - a.score;
+                if(b.correct !== a.correct) return b.correct - a.correct;
+                if(a.wrongAttempts !== b.wrongAttempts) return a.wrongAttempts - b.wrongAttempts;
+                if(a.completionTimeMs !== b.completionTimeMs) return a.completionTimeMs - b.completionTimeMs;
+                return new Date(a.playedAt) - new Date(b.playedAt);
+            });
+
+            // Trim to limit
+            board = board.slice(0, GAME_CONFIG.leaderboardStorageLimit);
+
+            try {
+                localStorage.setItem(GAME_CONFIG.storageKey, JSON.stringify(board));
+            } catch (e) {
+                console.error("Local storage write error (Quota Exceeded?)", e);
+            }
+            return board;
+        }
+
+        function formatTime(ms) {
+            let s = Math.floor(ms / 1000);
+            let m = Math.floor(s / 60);
+            s = s % 60;
+            return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+        }
+
+        function renderLeaderboardTable(tableBodyId, board, highlightName = null) {
+            const tbody = document.getElementById(tableBodyId);
+            tbody.innerHTML = '';
+            
+            if (!board || board.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="4" class="p-6 text-center text-gray-400">ยังไม่มีผู้เล่นในตารางอันดับ</td></tr>`;
+                return;
+            }
+
+            const limit = Math.min(board.length, GAME_CONFIG.leaderboardLimit);
+            for (let i = 0; i < limit; i++) {
+                const p = board[i];
+                const tr = document.createElement('tr');
+                
+                // Styling
+                let rowClass = "hover:bg-slate-700/30 transition ";
+                let rankIcon = `${i + 1}`;
+                if (i === 0) { rowClass += "bg-yellow-500/20 font-bold text-yellow-300 "; rankIcon = "🥇"; }
+                else if (i === 1) { rowClass += "bg-slate-300/10 font-semibold text-slate-200 "; rankIcon = "🥈"; }
+                else if (i === 2) { rowClass += "bg-orange-500/10 font-semibold text-orange-300 "; rankIcon = "🥉"; }
+                
+                if (highlightName && p.name === highlightName) {
+                    rowClass += "ring-2 ring-blue-500 bg-blue-500/20 !text-white rounded-lg ";
+                }
+
+                tr.className = rowClass;
+                
+                // Safe DOM injection
+                const tdRank = document.createElement('td'); tdRank.className = "p-3"; tdRank.textContent = rankIcon;
+                const tdName = document.createElement('td'); tdName.className = "p-3 truncate max-w-[120px]"; tdName.textContent = p.name;
+                const tdScore = document.createElement('td'); tdScore.className = "p-3 text-right"; tdScore.textContent = p.score;
+                
+                // Determine layout based on table
+                const tdExtra = document.createElement('td'); tdExtra.className = "p-3 text-center text-xs";
+                if(tableBodyId === 'leaderboard-body-start') {
+                    tdExtra.textContent = formatTime(p.completionTimeMs);
+                } else {
+                    tdExtra.textContent = `${p.correct}/${p.totalQuestions}`;
+                }
+
+                tr.appendChild(tdRank); tr.appendChild(tdName); tr.appendChild(tdScore); tr.appendChild(tdExtra);
+                tbody.appendChild(tr);
+            }
+        }
+
+        function initAudio() {
+            if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if(audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function playSound(type) {
+            if (!audioEnabled || !audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            const now = audioCtx.currentTime;
+
+            if (type === 'grab') {
+                osc.type = 'sine'; osc.frequency.setValueAtTime(440, now); osc.frequency.exponentialRampToValueAtTime(880, now + 0.1);
+                gain.gain.setValueAtTime(0.2, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now); osc.stop(now + 0.1);
+            } else if (type === 'drop') {
+                osc.type = 'sine'; osc.frequency.setValueAtTime(600, now); osc.frequency.exponentialRampToValueAtTime(300, now + 0.1);
+                gain.gain.setValueAtTime(0.2, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now); osc.stop(now + 0.1);
+            } else if (type === 'snap') {
+                osc.type = 'triangle'; osc.frequency.setValueAtTime(880, now);
+                gain.gain.setValueAtTime(0.3, now); gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now); osc.stop(now + 0.1);
+            } else if (type === 'success') {
+                osc.type = 'square';
+                [523.25, 659.25, 783.99, 1046.50].forEach((freq, i) => osc.frequency.setValueAtTime(freq, now + i*0.1));
+                gain.gain.setValueAtTime(0.15, now); gain.gain.linearRampToValueAtTime(0, now + 0.4);
+                osc.start(now); osc.stop(now + 0.4);
+            } else if (type === 'error') {
+                osc.type = 'sawtooth'; osc.frequency.setValueAtTime(150, now); osc.frequency.linearRampToValueAtTime(100, now + 0.3);
+                gain.gain.setValueAtTime(0.2, now); gain.gain.linearRampToValueAtTime(0, now + 0.3);
+                osc.start(now); osc.stop(now + 0.3);
+            }
+        }
+
+        function toggleAudio() {
+            audioEnabled = !audioEnabled;
+            document.getElementById('btn-audio').innerHTML = audioEnabled ? '🔊' : '🔇';
+        }
+
+        function showToast(msg, type='info') {
+            toastEl.style.opacity = '1';
+            document.getElementById('toast-text').textContent = msg;
+            document.getElementById('toast-icon').textContent = type === 'error' ? '❌' : type === 'success' ? '✅' : 'ℹ️';
+            setTimeout(() => { toastEl.style.opacity = '0'; }, 3000);
+        }
+
+        let handsAI, camera;
+        
+        async function initAI() {
+            try {
+                handsAI = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+                handsAI.setOptions({
+                    maxNumHands: 1,
+                    modelComplexity: 1,
+                    minDetectionConfidence: 0.65,
+                    minTrackingConfidence: 0.65
+                });
+                handsAI.onResults(onMediaPipeResults);
+
+                camera = new Camera(videoEl, {
+                    onFrame: async () => {
+                        // Only process frames when necessary
+                        if(currentState === GameState.INSTRUCTION || currentState === GameState.PLAYING || currentState === GameState.CHECKING) {
+                            await handsAI.send({image: videoEl});
+                        }
+                    },
+                    width: 1280, height: 720, facingMode: "user"
+                });
+
+                document.getElementById('screen-loading').classList.add('hidden');
+                document.getElementById('screen-start').classList.remove('hidden');
+                currentState = GameState.START_SCREEN;
+                renderLeaderboardTable('leaderboard-body-start', getLeaderboard());
+
+            } catch (error) {
+                console.error("AI Init Error:", error);
+                document.getElementById('loading-status').innerText = "โหลด AI ไม่สำเร็จ เปลี่ยนเป็นโหมดเมาส์...";
+                setTimeout(() => {
+                    document.getElementById('screen-loading').classList.add('hidden');
+                    document.getElementById('screen-start').classList.remove('hidden');
+                    currentState = GameState.START_SCREEN;
+                    isFallbackMode = true;
+                    renderLeaderboardTable('leaderboard-body-start', getLeaderboard());
+                }, 2000);
+            }
+        }
+
+        function onMediaPipeResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                handLandmarks = landmarks; // Save for drawing
+                cursor.handFound = true;
+                cursor.lastSeen = Date.now();
+                cursor.active = !isFallbackMode; // Priority to hand if found, unless locked to fallback
+
+                const indexF = landmarks[8];
+                const thumb = landmarks[4];
+
+                // Coordinate Mapping (Handle video flip)
+                cursor.targetX = (1 - indexF.x) * canvasEl.width;
+                cursor.targetY = indexF.y * canvasEl.height;
+
+                // Pinch detection logic
+                const dx = thumb.x - indexF.x;
+                const dy = thumb.y - indexF.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+
+                if (!cursor.isPinching && dist < PINCH_THRESH_DOWN) triggerPinchDown();
+                else if (cursor.isPinching && dist > PINCH_THRESH_UP) triggerPinchUp();
+                
+            } else {
+                cursor.handFound = false;
+                handLandmarks = null;
+                if (!isFallbackMode && currentState === GameState.PLAYING && (Date.now() - cursor.lastSeen > 8000)) {
+                    showToast("ไม่พบมือนานเกินไป สามารถใช้เมาส์หรือนิ้วสัมผัสแทนได้", 'info');
+                    cursor.lastSeen = Date.now(); // reset warning timer
+                }
+            }
+        }
+
+        function triggerPinchDown() {
+            cursor.isPinching = true;
+            initAudio();
+            
+            // Check interaction in PLAYING state
+            if (currentState === GameState.PLAYING) {
+                // Check Button first
+                if (checkBtn && isPointInRect(cursor.x, cursor.y, checkBtn)) {
+                    checkAnswer();
+                    return;
+                }
+                
+                // Check Cards (Top down)
+                for (let i = cards.length - 1; i >= 0; i--) {
+                    const c = cards[i];
+                    if (isPointInRect(cursor.x, cursor.y, c)) {
+                        draggedCard = c;
+                        c.isDragging = true;
+                        if (c.slotIndex !== null) {
+                            slots[c.slotIndex].occupant = null;
+                            c.slotIndex = null;
+                        }
+                        // Bring to front
+                        cards.splice(i, 1);
+                        cards.push(c);
+                        playSound('grab');
+                        break;
+                    }
+                }
+            }
+        }
+
+        function triggerPinchUp() {
+            cursor.isPinching = false;
+            
+            if (draggedCard) {
+                draggedCard.isDragging = false;
+                let droppedInSlot = false;
+                
+                for (let i = 0; i < slots.length; i++) {
+                    const s = slots[i];
+                    // Simple AABB collision for dropping
+                    if (cursor.x > s.x && cursor.x < s.x + s.width && cursor.y > s.y && cursor.y < s.y + s.height) {
+                        
+                        if (s.occupant) {
+                            // Slot taken, send existing occupant back
+                            s.occupant.x = s.occupant.originX;
+                            s.occupant.y = s.occupant.originY;
+                            s.occupant.slotIndex = null;
+                        }
+                        
+                        s.occupant = draggedCard;
+                        draggedCard.x = s.x + s.width / 2 - draggedCard.width / 2;
+                        draggedCard.y = s.y + s.height / 2 - draggedCard.height / 2;
+                        draggedCard.slotIndex = i;
+                        droppedInSlot = true;
+                        playSound('snap');
+                        
+                        // Check if placed in completely wrong type (e.g. Number in operator slot)
+                        // Heuristic: If it's a number and the answer expects operator there
+                        const isNum = !isNaN(draggedCard.val);
+                        const expectedIsNum = !isNaN(currentQuestion.correctSequence[i]);
+                        if(isNum !== expectedIsNum) {
+                            currentLevelScore = Math.max(0, currentLevelScore - GAME_CONFIG.penaltyWrongSlot);
+                            updateScoreUI();
+                            showToast("-5 คะแนน: ระวังตำแหน่งตัวเลขและเครื่องหมาย", 'error');
+                        }
+                        break;
+                    }
+                }
+
+                if (!droppedInSlot) {
+                    draggedCard.x = draggedCard.originX;
+                    draggedCard.y = draggedCard.originY;
+                    playSound('drop');
+                }
+                draggedCard = null;
+            }
+        }
+
+        function isPointInRect(px, py, rect) {
+            return px >= rect.x && px <= rect.x + rect.width && py >= rect.y && py <= rect.y + rect.height;
+        }
+
+        function setupPointerEvents() {
+            canvasEl.addEventListener('pointerdown', (e) => {
+                if(currentState !== GameState.PLAYING && currentState !== GameState.INSTRUCTION) return;
+                isFallbackMode = true; cursor.active = true;
+                cursor.x = cursor.targetX = e.clientX;
+                cursor.y = cursor.targetY = e.clientY;
+                triggerPinchDown();
+            });
+
+            canvasEl.addEventListener('pointermove', (e) => {
+                if (isFallbackMode) {
+                    cursor.targetX = e.clientX;
+                    cursor.targetY = e.clientY;
+                    cursor.x = e.clientX; // Snap for pointer
+                    cursor.y = e.clientY;
+                }
+            });
+
+            canvasEl.addEventListener('pointerup', () => { if (isFallbackMode) triggerPinchUp(); });
+            canvasEl.addEventListener('pointerleave', () => { if (isFallbackMode && cursor.isPinching) triggerPinchUp(); cursor.active = false; });
+        }
+
+        function getValidatedName() {
+            let name = document.getElementById('player-name-input').value.trim();
+            if (name.length < 2 || name.length > 30) {
+                showToast("กรุณากรอกชื่อ 2-30 ตัวอักษร", 'error');
+                return null;
+            }
+            return name;
+        }
+
+        async function requestCameraAccess() {
+            playerName = getValidatedName();
+            if (!playerName) return;
+            
+            document.getElementById('screen-start').classList.add('hidden');
+            document.getElementById('screen-loading').classList.remove('hidden');
+            document.getElementById('loading-status').innerText = "กำลังเปิดกล้อง...";
+            
+            try {
+                if(camera) await camera.start();
+                showInstructionScreen();
+            } catch (err) {
+                showToast("ไม่สามารถเปิดกล้องได้ เปลี่ยนเป็นโหมดสัมผัส", 'error');
+                startFallbackMode(true);
+            }
+        }
+
+        function startFallbackMode(skipNameCheck = false) {
+            if(!skipNameCheck) {
+                playerName = getValidatedName();
+                if (!playerName) return;
+            }
+            isFallbackMode = true;
+            document.getElementById('screen-start').classList.add('hidden');
+            showInstructionScreen();
+        }
+
+        function showInstructionScreen() {
+            document.getElementById('screen-loading').classList.add('hidden');
+            document.getElementById('screen-instruction').classList.remove('hidden');
+            currentState = GameState.INSTRUCTION;
+            setupPointerEvents();
+        }
+
+        function startGame() {
+            initAudio();
+            document.getElementById('screen-instruction').classList.add('hidden');
+            document.getElementById('screen-complete').classList.add('hidden');
+            document.getElementById('hud-top').classList.remove('hidden');
+            
+            const validBank = validateQuestionBank();
+            selectedQuestions = selectQuestions(validBank);
+            
+            currentQIndex = 0;
+            gameSession = { score: 0, correct: 0, wrongAttempts: 0, startTime: Date.now(), endTime: 0 };
+            document.getElementById('hud-player-name').textContent = playerName;
+            
+            resizeCanvas();
+            window.addEventListener('resize', handleResize);
+            
+            currentState = GameState.PLAYING;
+            loadLevel(currentQIndex);
+            
+            if (!animationFrameId) requestAnimationFrame(drawLoop);
+        }
+
+        function handleResize() {
+            clearTimeout(resizeTimeout);
+            resizeTimeout = setTimeout(() => {
+                resizeCanvas();
+                if(currentState === GameState.PLAYING) recalcLayout();
+            }, 200);
+        }
+
+        function resizeCanvas() {
+            canvasEl.width = window.innerWidth;
+            canvasEl.height = window.innerHeight;
+        }
+
+        function recalcLayout() {
+            const w = canvasEl.width; const h = canvasEl.height;
+            const cw = Math.min(w * 0.22, 110);
+            const ch = cw * 1.4;
+            const spacing = cw * 0.15;
+            
+            const numSlots = currentQuestion.cards.length;
+            const totalW = (numSlots * cw) + ((numSlots - 1) * spacing);
+            const startX = (w - totalW) / 2;
+            const slotY = h * 0.65;
+
+            // Slots
+            slots = [];
+            for (let i = 0; i < numSlots; i++) {
+                slots.push({ x: startX + i * (cw + spacing), y: slotY, width: cw, height: ch, occupant: null });
+            }
+
+            // Cards (Origins)
+            const originY = h * 0.35;
+            cards.forEach((c, i) => {
+                c.width = cw; c.height = ch;
+                c.originX = startX + i * (cw + spacing); c.originY = originY;
+                // Move back to origin if recalculating layout and not in slot/dragging
+                if (c.slotIndex === null && !c.isDragging) { c.x = c.originX; c.y = c.originY; }
+                else if (c.slotIndex !== null) {
+                    // Update position inside slot
+                    c.x = slots[c.slotIndex].x + (cw - c.width)/2; 
+                    c.y = slots[c.slotIndex].y + (ch - c.height)/2;
+                }
+            });
+
+            // Check Button
+            checkBtn = { x: w/2 - 120, y: slotY + ch + 30, width: 240, height: 60 };
+        }
+
+        function loadLevel(idx) {
+            currentLevelScore = GAME_CONFIG.scorePerQuestion;
+            currentQuestion = selectedQuestions[idx];
+            
+            document.getElementById('hud-level').textContent = idx + 1;
+            document.getElementById('hud-prompt').textContent = currentQuestion.prompt;
+            document.getElementById('hud-progress').style.width = `${((idx) / GAME_CONFIG.questionsPerGame) * 100}%`;
+            updateScoreUI();
+
+            // Prepare Cards
+            let shuffledVals = [...currentQuestion.cards];
+            // Ensure initial layout isn't the correct answer purely by chance
+            let attempts = 0;
+            while(JSON.stringify(shuffledVals) === JSON.stringify(currentQuestion.correctSequence) && attempts < 5) {
+                shuffle(shuffledVals); attempts++;
+            }
+
+            cards = shuffledVals.map(val => ({
+                val: val, x: 0, y: 0, originX: 0, originY: 0, width: 0, height: 0,
+                isDragging: false, slotIndex: null, offsetTime: Math.random() * 100
+            }));
+
+            draggedCard = null;
+            cursor.isPinching = false;
+            recalcLayout();
+        }
+
+        function updateScoreUI() {
+            document.getElementById('hud-score').textContent = gameSession.score + currentLevelScore;
+        }
+
+        function useHint() {
+            if(currentState !== GameState.PLAYING) return;
+            currentLevelScore = Math.max(0, currentLevelScore - GAME_CONFIG.penaltyHint);
+            updateScoreUI();
+            showToast("-20 คะแนน: เรียงเครื่องหมายและตัวเลขให้ถูกต้อง", 'info');
+            playSound('drop');
+        }
+
+        function checkAnswer() {
+            const isFull = slots.every(s => s.occupant !== null);
+            if (!isFull) {
+                showToast("กรุณาวางการ์ดให้ครบทุกช่อง!", 'error');
+                playSound('error'); return;
+            }
+
+            currentState = GameState.CHECKING;
+            const userSeq = slots.map(s => s.occupant.val);
+            const isCorrectSeq = JSON.stringify(userSeq) === JSON.stringify(currentQuestion.correctSequence);
+            
+            // Backup validation via math eval just in case
+            let mathCorrect = false;
+            try {
+                let eqStr = userSeq.join(' ').replace(/×/g, '*').replace(/÷/g, '/');
+                let result = new Function('return ' + eqStr)();
+                if(Math.abs(result - currentQuestion.targetValue) < 0.001) mathCorrect = true;
+            } catch(e){}
+
+            if (isCorrectSeq || mathCorrect) {
+                // Success
+                playSound('success');
+                gameSession.score += currentLevelScore;
+                gameSession.correct++;
+                updateScoreUI();
+                createConfetti();
+                document.getElementById('hud-progress').style.width = `${((currentQIndex+1) / GAME_CONFIG.questionsPerGame) * 100}%`;
+                showToast(currentQuestion.explanation, 'success');
+
+                setTimeout(() => {
+                    currentQIndex++;
+                    if (currentQIndex < GAME_CONFIG.questionsPerGame) {
+                        currentState = GameState.PLAYING;
+                        loadLevel(currentQIndex);
+                    } else {
+                        endGame();
+                    }
+                }, 3000);
+
+            } else {
+                // Fail
+                playSound('error');
+                gameSession.wrongAttempts++;
+                currentLevelScore = Math.max(0, currentLevelScore - GAME_CONFIG.penaltyWrongAnswer);
+                updateScoreUI();
+                showToast("คำตอบยังไม่ถูกต้อง ลองเรียงใหม่นะ!", 'error');
+                canvasShakeTime = 20; // Trigger shake
+                setTimeout(() => { currentState = GameState.PLAYING; }, 1000);
+            }
+        }
+
+        function endGame() {
+            currentState = GameState.COMPLETE;
+            gameSession.endTime = Date.now();
+            document.getElementById('hud-top').classList.add('hidden');
+            document.getElementById('screen-complete').classList.remove('hidden');
+            
+            const timeMs = gameSession.endTime - gameSession.startTime;
+            const percent = Math.round((gameSession.correct / GAME_CONFIG.questionsPerGame) * 100);
+            
+            // Save Data
+            const sessionData = {
+                name: playerName,
+                score: gameSession.score,
+                correct: gameSession.correct,
+                wrongAttempts: gameSession.wrongAttempts,
+                totalQuestions: GAME_CONFIG.questionsPerGame,
+                percentage: percent,
+                completionTimeMs: timeMs,
+                playedAt: new Date().toISOString()
+            };
+            
+            const newBoard = saveToLeaderboard(sessionData);
+            const playerRank = newBoard.findIndex(p => p.name === playerName && p.score === sessionData.score && p.playedAt === sessionData.playedAt) + 1;
+            
+            // Update UI
+            document.getElementById('summary-name').textContent = playerName;
+            document.getElementById('summary-score').textContent = gameSession.score;
+            document.getElementById('summary-correct').textContent = `${gameSession.correct}/${GAME_CONFIG.questionsPerGame}`;
+            document.getElementById('summary-wrong').textContent = gameSession.wrongAttempts;
+            document.getElementById('summary-percent').textContent = `${percent}%`;
+            document.getElementById('summary-time').textContent = formatTime(timeMs);
+            document.getElementById('summary-rank').textContent = playerRank > 0 ? `#${playerRank}` : "N/A";
+            
+            renderLeaderboardTable('leaderboard-body-end', newBoard, playerName);
+            playSound('success');
+            createConfetti(100);
+        }
+
+        function returnToMenu() {
+            document.getElementById('screen-complete').classList.add('hidden');
+            document.getElementById('screen-start').classList.remove('hidden');
+            currentState = GameState.START_SCREEN;
+            renderLeaderboardTable('leaderboard-body-start', getLeaderboard());
+            if(camera) camera.stop();
+        }
+
+        function createConfetti(count = 50) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x: canvasEl.width / 2, y: canvasEl.height / 2,
+                    vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 20 - 5,
+                    life: 1.0, color: `hsl(${Math.random() * 360}, 100%, 50%)`, size: Math.random() * 8 + 4
+                });
+            }
+        }
+
+        function drawLoop(timestamp) {
+            animationFrameId = requestAnimationFrame(drawLoop);
+            
+            if (currentState !== GameState.PLAYING && currentState !== GameState.CHECKING && currentState !== GameState.COMPLETE) return;
+
+            // Calculate dt
+            let dt = (timestamp - lastTime) / 1000;
+            if(dt > 0.1) dt = 0.016; // clamp
+            lastTime = timestamp;
+
+            // Clear & Shake logic
+            ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
+            ctx.save();
+            if (canvasShakeTime > 0) {
+                const dx = (Math.random() - 0.5) * 15;
+                const dy = (Math.random() - 0.5) * 15;
+                ctx.translate(dx, dy);
+                canvasShakeTime--;
+            }
+
+            // Smoothing logic for Hand Cursor
+            if (!isFallbackMode && cursor.handFound) {
+                cursor.x += (cursor.targetX - cursor.x) * 0.25;
+                cursor.y += (cursor.targetY - cursor.y) * 0.25;
+            }
+
+            // Determine Hover States
+            cursor.isHovering = false;
+            let btnHover = false;
+            if (currentState === GameState.PLAYING && !draggedCard) {
+                cards.forEach(c => { if(isPointInRect(cursor.x, cursor.y, c)) cursor.isHovering = true; });
+                if (checkBtn && isPointInRect(cursor.x, cursor.y, checkBtn)) { cursor.isHovering = true; btnHover = true; }
+            }
+
+            drawSlots();
+            drawCards(timestamp);
+            if (currentState === GameState.PLAYING || currentState === GameState.CHECKING) drawCheckBtn(btnHover);
+            drawParticles();
+            
+            // Draw Cursor / Skeleton
+            ctx.restore(); // Restore before drawing fixed UI/Cursor so they don't shake
+            
+            if (currentState !== GameState.COMPLETE) {
+                if (cursor.handFound || isFallbackMode) {
+                    drawCursor();
+                    if (!isFallbackMode && handLandmarks) drawSkeleton(handLandmarks);
+                } else if (!isFallbackMode) {
+                    drawSearchingText(timestamp);
+                }
+            }
+        }
+
+        function drawSlots() {
+            if(!slots || slots.length === 0) return;
+            slots.forEach((s, i) => {
+                const isHovered = draggedCard && cursor.x > s.x && cursor.x < s.x + s.width && cursor.y > s.y && cursor.y < s.y + s.height;
+                
+                ctx.save();
+                ctx.beginPath();
+                ctx.roundRect(s.x, s.y, s.width, s.height, 16);
+                
+                if (isHovered) {
+                    ctx.fillStyle = "rgba(59, 130, 246, 0.4)";
+                    ctx.shadowColor = "#3b82f6"; ctx.shadowBlur = 25;
+                } else {
+                    ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+                }
+                ctx.fill();
+
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = isHovered ? "#60a5fa" : "rgba(255, 255, 255, 0.2)";
+                ctx.setLineDash([10, 8]);
+                ctx.stroke();
+                
+                // Label
+                ctx.setLineDash([]); ctx.font = "16px Kanit"; ctx.fillStyle = "rgba(255, 255, 255, 0.4)";
+                ctx.textAlign = "center"; ctx.fillText(`ช่อง ${i+1}`, s.x + s.width/2, s.y - 15);
+                ctx.restore();
+            });
+
+            // Target Value Display
+            const lastS = slots[slots.length - 1];
+            if(lastS && currentQuestion) {
+                ctx.font = "bold 44px Kanit"; ctx.fillStyle = "#fbbf24";
+                ctx.textAlign = "left"; ctx.textBaseline = "middle";
+                // Add soft shadow
+                ctx.shadowColor = "rgba(0,0,0,0.5)"; ctx.shadowBlur = 4;
+                ctx.fillText(`=  ${currentQuestion.targetValue}`, lastS.x + lastS.width + 30, lastS.y + lastS.height/2);
+                ctx.shadowBlur = 0;
+            }
+        }
+
+        function drawCards(t) {
+            // Un-dragged first
+            cards.forEach(c => { if (!c.isDragging) drawSingleCard(c, t); });
+            // Dragged on top
+            if (draggedCard) drawSingleCard(draggedCard, t);
+        }
+
+        function drawSingleCard(c, t) {
+            let cx = c.x, cy = c.y, cw = c.width, ch = c.height;
+
+            if (c.isDragging) {
+                cx = cursor.x - cw / 2; cy = cursor.y - ch / 2;
+                ctx.save(); ctx.translate(cx + cw/2, cy + ch/2); ctx.rotate(0.06); ctx.scale(1.1, 1.1);
+                cx = -cw/2; cy = -ch/2;
+            } else {
+                // Floating animation if not in slot
+                if(c.slotIndex === null) cy += Math.sin(t / 400 + c.offsetTime) * 8;
+                
+                ctx.save(); ctx.translate(cx + cw/2, cy + ch/2);
+                if (isPointInRect(cursor.x, cursor.y, c) && !draggedCard) ctx.scale(1.08, 1.08);
+                cx = -cw/2; cy = -ch/2;
+            }
+
+            // Glass/Gradient BG
+            ctx.beginPath(); ctx.roundRect(cx, cy, cw, ch, 20);
+            const isNum = !isNaN(c.val);
+            const grad = ctx.createLinearGradient(cx, cy, cx+cw, cy+ch);
+            
+            if (c.isDragging) {
+                grad.addColorStop(0, "rgba(34, 197, 94, 0.85)"); grad.addColorStop(1, "rgba(21, 128, 61, 0.85)");
+                ctx.shadowColor = "#4ade80"; ctx.shadowBlur = 20;
+            } else if (isNum) {
+                grad.addColorStop(0, "rgba(59, 130, 246, 0.8)"); grad.addColorStop(1, "rgba(30, 64, 175, 0.8)");
+                ctx.shadowColor = "rgba(0,0,0,0.4)"; ctx.shadowBlur = 10;
+            } else {
+                grad.addColorStop(0, "rgba(217, 70, 239, 0.8)"); grad.addColorStop(1, "rgba(162, 28, 175, 0.8)");
+                ctx.shadowColor = "rgba(0,0,0,0.4)"; ctx.shadowBlur = 10;
+            }
+            
+            ctx.fillStyle = grad; ctx.fill();
+            
+            // Border
+            ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255, 255, 255, 0.5)"; ctx.stroke();
+            // Inner rim
+            ctx.beginPath(); ctx.roundRect(cx+4, cy+4, cw-8, ch-8, 16);
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.15)"; ctx.stroke();
+
+            // Text
+            let fontSize = cw * 0.5;
+            ctx.font = `bold ${fontSize}px Kanit`; ctx.fillStyle = "#ffffff";
+            ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.shadowBlur = 0; 
+            ctx.fillText(c.val, cx + cw/2, cy + ch/2 + 4);
+
+            // Emoji
+            ctx.font = "14px sans-serif"; ctx.fillText(isNum ? "🔢" : "➕", cx + 20, cy + 20);
+
+            ctx.restore();
+        }
+
+        function drawCheckBtn(hover) {
+            if (!checkBtn) return;
+            const b = checkBtn;
+            const isFull = slots.every(s => s.occupant !== null);
+            
+            ctx.save(); ctx.beginPath(); ctx.roundRect(b.x, b.y, b.width, b.height, 30);
+            
+            if (!isFull) {
+                ctx.fillStyle = "rgba(71, 85, 105, 0.6)"; // Slate
+            } else {
+                if (hover || (cursor.isPinching && isPointInRect(cursor.x, cursor.y, b))) {
+                    ctx.fillStyle = "#22c55e"; ctx.shadowColor = "#4ade80"; ctx.shadowBlur = 20;
+                    ctx.translate(b.x + b.width/2, b.y + b.height/2); ctx.scale(1.05, 1.05); ctx.translate(-(b.x + b.width/2), -(b.y + b.height/2));
+                } else {
+                    ctx.fillStyle = "#16a34a"; ctx.shadowColor = "rgba(0,0,0,0.3)"; ctx.shadowBlur = 10;
+                }
+            }
+            ctx.fill();
+            ctx.lineWidth = 2; ctx.strokeStyle = "rgba(255,255,255,0.4)"; ctx.stroke();
+
+            ctx.font = "bold 24px Kanit"; ctx.fillStyle = isFull ? "#ffffff" : "#cbd5e1";
+            ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            ctx.fillText(isFull ? "✅ ตรวจคำตอบ" : "เรียงให้ครบ", b.x + b.width/2, b.y + b.height/2);
+            ctx.restore();
+        }
+
+        function drawParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.x += p.vx; p.y += p.vy; p.vy += 0.4; p.life -= 0.015;
+                if (p.life <= 0) { particles.splice(i, 1); continue; }
+                
+                ctx.save(); ctx.globalAlpha = p.life; ctx.fillStyle = p.color;
+                ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function drawCursor() {
+            ctx.save(); ctx.beginPath();
+            
+            // Drag line
+            if (draggedCard) {
+                ctx.moveTo(cursor.x, cursor.y);
+                // Center of card
+                ctx.lineTo(cursor.x, cursor.y); // Card logic already centers it on cursor in drawSingleCard
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.4)"; ctx.lineWidth = 2; ctx.setLineDash([5, 5]); ctx.stroke();
+                ctx.beginPath();
+            }
+
+            ctx.arc(cursor.x, cursor.y, 14, 0, 2 * Math.PI);
+            
+            if (cursor.isPinching) {
+                if (draggedCard || (checkBtn && isPointInRect(cursor.x, cursor.y, checkBtn))) {
+                    ctx.fillStyle = "rgba(34, 197, 94, 0.7)"; ctx.strokeStyle = "#4ade80"; ctx.fill();
+                    ctx.font = "14px sans-serif"; ctx.fillStyle = "white"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("✔️", cursor.x, cursor.y);
+                } else {
+                    ctx.fillStyle = "rgba(239, 68, 68, 0.6)"; ctx.strokeStyle = "#f87171"; ctx.fill(); // Red empty grab
+                }
+            } else if (cursor.isHovering) {
+                ctx.fillStyle = "rgba(234, 179, 8, 0.3)"; ctx.strokeStyle = "#facc15"; ctx.setLineDash([4, 3]);
+            } else {
+                ctx.fillStyle = "rgba(59, 130, 246, 0.5)"; ctx.strokeStyle = "#60a5fa";
+            }
+            
+            ctx.lineWidth = 3;
+            if(!cursor.isPinching || (!draggedCard && !isPointInRect(cursor.x, cursor.y, checkBtn || {x:0,y:0,width:0,height:0}))) ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawSkeleton(landmarks) {
+            ctx.save(); ctx.strokeStyle = "rgba(255, 255, 255, 0.3)"; ctx.lineWidth = 2;
+
+            const conns = [ [0,1], [1,2], [2,3], [3,4], [0,5], [5,6], [6,7], [7,8], [5,9], [9,10], [10,11], [11,12], [9,13], [13,14], [14,15], [15,16], [13,17], [0,17], [17,18], [18,19], [19,20] ];
+
+            // Function specified in requirements
+            const landmarkToCanvas = (lm) => ({ x: (1 - lm.x) * canvasEl.width, y: lm.y * canvasEl.height });
+
+            conns.forEach(c => {
+                const p1 = landmarkToCanvas(landmarks[c[0]]);
+                const p2 = landmarkToCanvas(landmarks[c[1]]);
+                ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+            });
+
+            landmarks.forEach((p, i) => {
+                const pt = landmarkToCanvas(p);
+                ctx.beginPath(); ctx.arc(pt.x, pt.y, (i===4||i===8)?5:3, 0, Math.PI*2);
+                ctx.fillStyle = (i===4||i===8) ? "#fbbf24" : "rgba(255,255,255,0.7)"; ctx.fill();
+            });
+            ctx.restore();
+        }
+
+        function drawSearchingText(t) {
+            ctx.save(); ctx.font = "18px Kanit"; ctx.fillStyle = "rgba(255, 255, 255, 0.8)";
+            ctx.textAlign = "center"; ctx.globalAlpha = 0.5 + 0.5 * Math.sin(t / 200);
+            ctx.fillText("กำลังหามือของคุณ... ยกมือให้อยู่ในกรอบกล้อง", canvasEl.width / 2, 100);
+            ctx.restore();
+        }
+
+        // Handle page visibility to pause camera/audio
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) {
+                if (camera) camera.stop();
+                if (audioCtx) audioCtx.suspend();
+            } else {
+                if (camera && currentState !== GameState.START_SCREEN && currentState !== GameState.COMPLETE) camera.start();
+                if (audioCtx && audioEnabled) audioCtx.resume();
+            }
+        });
+
+        // Initialize script logic starts here
+        window.onload = initAI;
+
+    </script>
+</body>
+</html>
